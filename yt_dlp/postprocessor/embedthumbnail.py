@@ -53,6 +53,28 @@ class EmbedThumbnailPP(FFmpegPostProcessor):
     def _report_run(self, exe, filename):
         self.to_screen(f'{exe}: Adding thumbnail to "{filename}"')
 
+    def _get_mp3_date_opts(self, filename):
+        # Forcing id3v2_version 3 below makes ffmpeg's ID3v2.3 writer only keep
+        # the year of an existing "date" tag (as the TYER frame) and silently drop
+        # month/day, even though ID3v2.3 can represent them via TDAT/TIME. This
+        # only shows up when a full date was already embedded before this PP runs,
+        # e.g. by FFmpegMetadataPP with --embed-metadata. See #17186.
+        try:
+            tags = self.get_metadata_object(filename).get('format', {}).get('tags', {})
+        except PostProcessingError:
+            return []
+        date = tags.get('date') or tags.get('DATE')
+        if not date:
+            return []
+        mobj = re.match(r'(?P<year>\d{4})-?(?P<month>\d{2})-?(?P<day>\d{2})', date)
+        if not mobj:
+            return []
+        opts = ['-metadata', 'TDAT={day}{month}'.format(**mobj.groupdict())]
+        time_mobj = re.match(r'[T ](?P<hour>\d{2}):?(?P<minute>\d{2})', date[mobj.end():])
+        if time_mobj:
+            opts += ['-metadata', 'TIME={hour}{minute}'.format(**time_mobj.groupdict())]
+        return opts
+
     @PostProcessor._restrict_to(images=False)
     def run(self, info):
         filename = info['filepath']
@@ -90,6 +112,7 @@ class EmbedThumbnailPP(FFmpegPostProcessor):
         if info['ext'] == 'mp3':
             options = [
                 '-c', 'copy', '-map', '0:0', '-map', '1:0', '-write_id3v1', '1', '-id3v2_version', '3',
+                *self._get_mp3_date_opts(filename),
                 '-metadata:s:v', 'title=Album cover', '-metadata:s:v', 'comment=Cover (front)']
 
             self._report_run('ffmpeg', filename)

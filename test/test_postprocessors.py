@@ -16,6 +16,7 @@ from yt_dlp.utils import (
     shell_quote,
 )
 from yt_dlp.postprocessor import (
+    EmbedThumbnailPP,
     ExecPP,
     FFmpegThumbnailsConvertorPP,
     MetadataFromFieldPP,
@@ -82,6 +83,44 @@ class TestConvertThumbnail(unittest.TestCase):
             os.remove(file.format(out))
 
         os.remove(initial_file)
+
+
+class TestEmbedThumbnail(unittest.TestCase):
+    def test_mp3_date_precision_survives_id3v23_downgrade(self):
+        # Regression test for #17186: embedding a thumbnail into an mp3 forces
+        # ID3v2.3, and if a full date was already tagged (e.g. by
+        # FFmpegMetadataPP with --embed-metadata), ffmpeg's ID3v2.3 writer used
+        # to silently truncate it down to just the year.
+        pp = EmbedThumbnailPP()
+        if not pp.available:
+            print('Skipping: ffmpeg not found')
+            return
+
+        test_dir = 'test/testdata/thumbnails'
+        audio_file = f'{test_dir}/embedthumbnail_date_test.mp3'
+        thumb_file = f'{test_dir}/embedthumbnail_date_test.jpg'
+
+        subprocess.check_call([
+            pp.executable, '-y', '-f', 'lavfi', '-i', 'sine=duration=1',
+            '-c:a', 'libmp3lame', '-metadata', 'date=20230615', audio_file,
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.check_call([
+            pp.executable, '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=32x32',
+            '-frames:v', '1', thumb_file,
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        try:
+            pp.run({
+                'filepath': audio_file,
+                'ext': 'mp3',
+                'thumbnails': [{'filepath': thumb_file}],
+            })
+            tags = pp.get_metadata_object(audio_file)['format']['tags']
+            self.assertEqual(tags.get('date'), '2023-06-15')
+        finally:
+            for file in (audio_file, thumb_file):
+                if os.path.exists(file):
+                    os.remove(file)
 
 
 class TestExec(unittest.TestCase):
